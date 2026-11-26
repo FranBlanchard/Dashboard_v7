@@ -1,0 +1,495 @@
+# =====================================================================================
+# Capa semántica de DataRetail360
+# -------------------------------------------------------------------------------------
+# Traduce los datos técnicos de la bodega (capa gold) al lenguaje del negocio.
+# Se define UNA sola vez y la usan:
+#   - la app (app_dataretail360_v7.py): los KPI de las vistas se calculan leyendo este archivo;
+#   - el chat de IA: el modelo recibe SOLO esta capa y traduce cada pregunta a
+#     {metricas, dimensiones, filtros}; el código calcula los números (la IA no calcula);
+#   - el notebook (Dashboard_DataRetail360_v7.ipynb): mismas métricas, mismas reglas.
+# Coincide con las tablas sem_kpi y sem_diccionario de la base.
+# =====================================================================================
+version: "1.4"
+empresa: DataRetail360
+descripcion: >
+  Retail chileno de tecnología y hogar con tiendas físicas, e-commerce y app.
+  Datos de ventas e inventario 2025 (más un archivo legado parcial de 2018).
+periodo_por_defecto:
+  anio: 2025
+  nota: "2018 es un archivo legado incompleto (junio a diciembre): no se compara con 2025."
+
+# -------------------------------------------------------------------------------------
+# Fuentes: de qué objeto de la bodega sale cada familia de métricas
+# -------------------------------------------------------------------------------------
+fuentes:
+  ventas:
+    tabla: gold_vw_ia_ventas
+    grano: línea de boleta
+    descripcion: Vista de ventas con todas las dimensiones ya unidas (hechos de ventas + dimensiones).
+  inventario:
+    tabla: gold_dm_operaciones_inventario
+    grano: mes x sucursal x producto
+    descripcion: Data mart de operaciones con stock, quiebres, rotación y cobertura.
+
+# Uniones que el código agrega solo cuando una dimensión las necesita (la IA nunca las escribe)
+uniones:
+  calendario:
+    sql: JOIN gold_dim_fecha f ON f.fecha = t.fecha
+    descripcion: Calendario, para el día de la semana.
+  coordenadas:
+    sql: LEFT JOIN gold_dim_geografia g ON g.comuna = t.comuna_venta AND g.es_actual = 1
+    descripcion: Latitud y longitud vigentes de cada comuna, para mapas.
+
+# -------------------------------------------------------------------------------------
+# Modelo de datos (estrella)
+# -------------------------------------------------------------------------------------
+modelo:
+  tipo: estrella
+  hechos:
+    - tabla: gold_fact_ventas
+      grano: línea de boleta
+      medidas: [cantidad, monto_bruto, monto_descuento, monto_devuelto, monto_neto, costo_neto, margen_bruto]
+    - tabla: gold_fact_inventario
+      grano: producto x sucursal x día
+      medidas: [stock_cierre, unidades_recibidas, en_quiebre]
+  dimensiones:
+    - {tabla: gold_dim_fecha, clave: fecha_key, tipo_scd: "fija"}
+    - {tabla: gold_dim_producto, clave: producto_key, tipo_scd: "SCD 2"}
+    - {tabla: gold_dim_sucursal, clave: sucursal_key, tipo_scd: "SCD 1 + SCD 3 (zona anterior)"}
+    - {tabla: gold_dim_canal, clave: canal_key, tipo_scd: "fija"}
+    - {tabla: gold_dim_campana, clave: campana_key, tipo_scd: "SCD 1"}
+    - {tabla: gold_dim_cliente, clave: cliente_key, tipo_scd: "SCD 2 (RUT anonimizado con hash)"}
+    - {tabla: gold_dim_geografia, clave: geo_key, tipo_scd: "SCD 2 (división territorial)"}
+  relaciones:
+    - {desde: gold_fact_ventas.fecha_key, hacia: gold_dim_fecha.fecha_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.producto_key, hacia: gold_dim_producto.producto_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.sucursal_key, hacia: gold_dim_sucursal.sucursal_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.canal_key, hacia: gold_dim_canal.canal_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.campana_key, hacia: gold_dim_campana.campana_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.cliente_key, hacia: gold_dim_cliente.cliente_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_ventas.geo_key, hacia: gold_dim_geografia.geo_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_inventario.fecha_key, hacia: gold_dim_fecha.fecha_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_inventario.producto_key, hacia: gold_dim_producto.producto_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_inventario.sucursal_key, hacia: gold_dim_sucursal.sucursal_key, cardinalidad: "N:1"}
+    - {desde: gold_fact_inventario.geo_key, hacia: gold_dim_geografia.geo_key, cardinalidad: "N:1"}
+
+jerarquias:
+  tiempo: [anio, trimestre, mes, semana, fecha]
+  geografia: [zona_comercial, region, comuna, sucursal]
+  producto: [categoria, subcategoria, producto]
+
+# -------------------------------------------------------------------------------------
+# Catálogo de métricas (KPI). "sql" usa el alias t para la fuente.
+# formato: moneda | porcentaje | numero | dias
+# -------------------------------------------------------------------------------------
+metricas:
+  venta_neta:
+    nombre: Venta neta
+    descripcion: Monto efectivamente vendido, descontando descuentos, anulaciones y devoluciones.
+    formula: Suma del monto neto de cada línea de boleta (bruto − descuento − devuelto).
+    sql: SUM(t.venta_neta)
+    fuente: ventas
+    formato: moneda
+    granularidad: línea de boleta (se puede agregar por día, mes, canal, sucursal, categoría…)
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor.
+    sinonimos: [venta, ventas, ingreso, ingresos, facturación, vendido, monto vendido]
+  boletas:
+    nombre: Boletas
+    descripcion: Cantidad de compras (boletas distintas).
+    formula: Número de boletas distintas.
+    sql: COUNT(DISTINCT t.nro_boleta)
+    fuente: ventas
+    formato: numero
+    granularidad: boleta
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor.
+    sinonimos: [compras, transacciones, tickets, pedidos, número de ventas]
+  ticket_promedio:
+    nombre: Ticket promedio
+    descripcion: Venta neta promedio por boleta.
+    formula: Venta neta dividida por el número de boletas distintas.
+    sql: SUM(t.venta_neta) * 1.0 / COUNT(DISTINCT t.nro_boleta)
+    fuente: ventas
+    formato: moneda
+    granularidad: boleta
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor (cada compra deja más dinero).
+    sinonimos: [ticket, gasto promedio, compra promedio, valor promedio de compra]
+  margen_pct:
+    nombre: Margen %
+    descripcion: Margen bruto sobre la venta neta.
+    formula: Margen bruto dividido por la venta neta, por 100.
+    sql: 100.0 * SUM(t.margen_bruto) / SUM(t.venta_neta)
+    fuente: ventas
+    formato: porcentaje
+    granularidad: mes x sucursal x categoría (o el corte que se elija)
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor.
+    sinonimos: [margen, rentabilidad, margen porcentual, ganancia %]
+  margen_bruto:
+    nombre: Margen bruto ($)
+    descripcion: Venta neta menos el costo de las unidades no devueltas, en pesos.
+    formula: Suma de (venta neta − costo neto).
+    sql: SUM(t.margen_bruto)
+    fuente: ventas
+    formato: moneda
+    granularidad: línea de boleta
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor.
+    sinonimos: [margen en pesos, utilidad bruta, ganancia en pesos, contribución]
+  unidades:
+    nombre: Unidades vendidas
+    descripcion: Cantidad de productos vendidos.
+    formula: Suma de las cantidades de cada línea de boleta.
+    sql: SUM(t.cantidad)
+    fuente: ventas
+    formato: numero
+    granularidad: línea de boleta
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor.
+    sinonimos: [cantidad, unidades, productos vendidos]
+  descuento_pct:
+    nombre: Descuento otorgado %
+    descripcion: Descuento entregado sobre la venta bruta.
+    formula: Monto de descuento dividido por el monto bruto, por 100.
+    sql: 100.0 * SUM(t.monto_descuento) / SUM(t.monto_bruto)
+    fuente: ventas
+    formato: porcentaje
+    granularidad: mes x campaña
+    filtros_por_defecto: año 2025
+    interpretacion: Más bajo es mejor para el margen; se analiza junto a la venta que genera.
+    sinonimos: [descuento, rebaja, promoción %, descuentos]
+  tasa_devolucion_pct:
+    nombre: Tasa de devolución
+    descripcion: Proporción del monto bruto que fue devuelto o anulado.
+    formula: Monto devuelto dividido por el monto bruto, por 100.
+    sql: 100.0 * SUM(t.monto_devuelto) / SUM(t.monto_bruto)
+    fuente: ventas
+    formato: porcentaje
+    granularidad: mes x sucursal x categoría
+    filtros_por_defecto: año 2025
+    interpretacion: Más bajo es mejor.
+    sinonimos: [devoluciones, tasa de devoluciones, productos devueltos, anulaciones]
+  venta_con_campana:
+    nombre: Venta con campaña
+    descripcion: Venta neta de boletas asociadas a una campaña comercial.
+    formula: Venta neta de las líneas cuya campaña no es "Sin campaña".
+    sql: SUM(CASE WHEN t.campana <> 'Sin campaña' THEN t.venta_neta ELSE 0 END)
+    fuente: ventas
+    formato: moneda
+    granularidad: mes x campaña
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor; mide el aporte de las campañas.
+    sinonimos: [venta en campaña, venta promocional, venta por campañas]
+  dias_en_quiebre:
+    nombre: Días en quiebre
+    descripcion: Días en que un producto terminó el día con stock 0 en una sucursal (suma de días producto).
+    formula: Suma de los días del mes en que cada producto quedó sin stock.
+    sql: SUM(t.dias_en_quiebre)
+    fuente: inventario
+    formato: dias
+    granularidad: producto x sucursal x día (agregado por mes)
+    filtros_por_defecto: año 2025
+    interpretacion: Más bajo es mejor.
+    sinonimos: [quiebre, quiebres de stock, sin stock, faltante, días sin stock]
+  tasa_quiebre_pct:
+    nombre: Tasa de quiebre
+    descripcion: Porcentaje de días producto sin stock sobre los días con registro de inventario.
+    formula: Días en quiebre divididos por los días con registro, por 100.
+    sql: 100.0 * SUM(t.dias_en_quiebre) / SUM(t.dias_con_registro)
+    fuente: inventario
+    formato: porcentaje
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Más bajo es mejor.
+    sinonimos: [porcentaje de quiebre, "% sin stock", quiebre %]
+  rotacion:
+    nombre: Rotación
+    descripcion: Unidades vendidas sobre el stock promedio del mes (promedio de los meses).
+    formula: Promedio de (unidades vendidas / stock promedio) de cada mes, producto y sucursal.
+    sql: AVG(t.rotacion)
+    fuente: inventario
+    formato: numero
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Más alto es mejor (el stock se vende más rápido).
+    sinonimos: [rotación de inventario, giro, velocidad de venta]
+  cobertura_dias:
+    nombre: Cobertura
+    descripcion: Días que alcanza el stock al ritmo de venta.
+    formula: Promedio de los días de cobertura de cada mes, producto y sucursal.
+    sql: AVG(t.cobertura_dias)
+    fuente: inventario
+    formato: dias
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Ni muy alto (sobrestock) ni muy bajo (riesgo de quiebre).
+    sinonimos: [días de stock, días de inventario, cobertura de stock]
+  unidades_recibidas:
+    nombre: Unidades recibidas
+    descripcion: Unidades que llegaron a las sucursales (abastecimiento).
+    formula: Suma de unidades recibidas.
+    sql: SUM(t.unidades_recibidas)
+    fuente: inventario
+    formato: numero
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Debe acompañar a la venta; muy por encima genera sobrestock.
+    sinonimos: [abastecimiento, reposición, recepción, compras a proveedores]
+  unidades_vendidas_inv:
+    nombre: Unidades vendidas (operaciones)
+    descripcion: Unidades que salieron del inventario por venta, según el registro de operaciones.
+    formula: Suma de unidades vendidas del data mart de inventario.
+    sql: SUM(t.unidades_vendidas)
+    fuente: inventario
+    formato: numero
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Se compara con las unidades recibidas para ver si el abastecimiento acompaña a la venta.
+    sinonimos: [salidas de inventario, unidades despachadas, venta en unidades de operaciones]
+  stock_promedio:
+    nombre: Stock promedio
+    descripcion: Stock promedio diario del mes. Es semiaditivo, se promedia (no se suma) entre meses.
+    formula: Promedio del stock promedio diario.
+    sql: AVG(t.stock_promedio)
+    fuente: inventario
+    formato: numero
+    granularidad: mes x sucursal x producto
+    filtros_por_defecto: año 2025
+    interpretacion: Depende de la venta; se lee junto a la cobertura.
+    sinonimos: [inventario, existencias, stock]
+
+# -------------------------------------------------------------------------------------
+# Dimensiones: por qué se puede cortar cada métrica. "columnas" indica la expresión en
+# cada fuente (null = no disponible en esa fuente).
+# -------------------------------------------------------------------------------------
+dimensiones:
+  anio:
+    nombre: Año
+    columnas: {ventas: t.anio, inventario: t.anio}
+    sinonimos: [año, ejercicio]
+  trimestre:
+    nombre: Trimestre
+    columnas: {ventas: "((t.mes - 1) / 3 + 1)", inventario: "((t.mes - 1) / 3 + 1)"}
+    sinonimos: [trimestre, Q]
+  mes:
+    nombre: Mes
+    columnas: {ventas: t.mes, inventario: t.mes}
+    sinonimos: [mes, mensual, mes a mes, evolución mensual]
+  semana:
+    nombre: Semana
+    columnas: {ventas: t.semana, inventario: null}
+    sinonimos: [semana, semanal, por semana]
+  fecha:
+    nombre: Día
+    columnas: {ventas: t.fecha, inventario: null}
+    sinonimos: [día, diario, fecha, por día]
+  dia_semana:
+    nombre: Día de la semana
+    columnas: {ventas: f.dia_semana, inventario: null}
+    requiere: {ventas: calendario}
+    orden: [Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, Domingo]
+    sinonimos: [día de la semana, lunes a domingo, fin de semana]
+  canal:
+    nombre: Canal
+    columnas: {ventas: t.canal, inventario: null}
+    valores: [Tienda física, E-commerce, App]
+    sinonimos: [canal, canal de venta, tienda, online, digital, web, app]
+  categoria:
+    nombre: Categoría
+    columnas: {ventas: t.categoria, inventario: t.categoria}
+    sinonimos: [categoría, línea, familia, rubro]
+  subcategoria:
+    nombre: Subcategoría
+    columnas: {ventas: t.subcategoria, inventario: null}
+    sinonimos: [subcategoría, sublínea]
+  producto:
+    nombre: Producto
+    columnas: {ventas: t.producto, inventario: t.producto}
+    sinonimos: [producto, artículo, ítem, SKU]
+  marca:
+    nombre: Marca
+    columnas: {ventas: t.marca, inventario: null}
+    sinonimos: [marca, fabricante]
+  sucursal:
+    nombre: Sucursal
+    columnas: {ventas: t.sucursal, inventario: t.sucursal}
+    sinonimos: [sucursal, tienda, local]
+  zona_comercial:
+    nombre: Zona comercial
+    columnas: {ventas: t.zona_comercial, inventario: null}
+    sinonimos: [zona, zona comercial]
+  region:
+    nombre: Región
+    columnas: {ventas: t.region_venta, inventario: null}
+    sinonimos: [región, territorio]
+  comuna:
+    nombre: Comuna
+    columnas: {ventas: t.comuna_venta, inventario: null}
+    coordenadas: {latitud: g.latitud, longitud: g.longitud, requiere: coordenadas}
+    sinonimos: [comuna, ciudad, mapa, dónde]
+  campana:
+    nombre: Campaña
+    columnas: {ventas: t.campana, inventario: null}
+    sinonimos: [campaña, promoción, evento comercial]
+  segmento:
+    nombre: Segmento de cliente
+    columnas: {ventas: t.segmento_cliente, inventario: null}
+    sinonimos: [segmento, tipo de cliente, clientes VIP, clientes frecuentes]
+  boleta:
+    nombre: Boleta
+    columnas: {ventas: t.nro_boleta, inventario: null}
+    nota: Solo para distribuciones (histograma, campana, caja); nunca se muestra el número.
+    sinonimos: [por compra, cada boleta, distribución del ticket]
+
+# -------------------------------------------------------------------------------------
+# Diccionario semántico (campo técnico → nombre de negocio)
+# -------------------------------------------------------------------------------------
+diccionario:
+  - {campo_tecnico: fecha, nombre_negocio: Fecha de venta, descripcion: 'Día en que se emitió la boleta.', tipo: Fecha, sinonimos: [día, fecha], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: anio, nombre_negocio: Año, descripcion: 'Año calendario de la venta.', tipo: Entero, sinonimos: [año, ejercicio], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: mes, nombre_negocio: Mes, descripcion: 'Mes calendario de la venta (1 a 12).', tipo: Entero, sinonimos: [mes], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: semana, nombre_negocio: Semana, descripcion: 'Semana del año (1 a 52).', tipo: Entero, sinonimos: [semana], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: dia_semana, nombre_negocio: Día de la semana, descripcion: 'Lunes a domingo.', tipo: Texto, sinonimos: [día de la semana], tabla: gold_dim_fecha}
+  - {campo_tecnico: sucursal, nombre_negocio: Sucursal, descripcion: 'Tienda donde ocurrió la venta; las ventas web se asignan a "Tienda Online".', tipo: Texto, sinonimos: [tienda, local], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: zona_comercial, nombre_negocio: Zona comercial, descripcion: 'Zona comercial actual de la sucursal (SCD 3).', tipo: Texto, sinonimos: [zona], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: comuna_venta, nombre_negocio: Comuna de venta, descripcion: 'Comuna de la sucursal o comuna de despacho en ventas web.', tipo: Texto, sinonimos: [comuna, ciudad], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: region_venta, nombre_negocio: Región de venta, descripcion: 'Región donde ocurrió la venta según la división vigente en la fecha. No es la región donde vive el cliente.', tipo: Texto, sinonimos: [región, zona], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: canal, nombre_negocio: Canal de venta, descripcion: 'Tienda física, E-commerce o App. E-commerce y App forman el canal digital (Web).', tipo: Texto, sinonimos: [canal, online, web, digital, app, tienda], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: sku, nombre_negocio: Código de producto, descripcion: 'SKU corporativo del producto (uso interno).', tipo: Texto, sinonimos: [código], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: producto, nombre_negocio: Producto, descripcion: 'Nombre comercial del producto.', tipo: Texto, sinonimos: [artículo, ítem], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: categoria, nombre_negocio: Categoría, descripcion: 'Categoría del producto vigente en la fecha de la venta (SCD 2).', tipo: Texto, sinonimos: [línea, familia], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: subcategoria, nombre_negocio: Subcategoría, descripcion: 'Subcategoría del producto.', tipo: Texto, sinonimos: [sublínea], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: marca, nombre_negocio: Marca, descripcion: 'Marca del producto.', tipo: Texto, sinonimos: [fabricante], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: campana, nombre_negocio: Campaña, descripcion: 'Campaña comercial asociada a la boleta; "Sin campaña" = venta regular.', tipo: Texto, sinonimos: [promoción, evento], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: segmento_cliente, nombre_negocio: Segmento de cliente, descripcion: 'Segmento vigente en la fecha de la venta; "Cliente no identificado" = venta sin RUT válido.', tipo: Texto, sinonimos: [tipo de cliente], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: nro_boleta, nombre_negocio: Boleta, descripcion: 'Número de boleta (dimensión degenerada). Para contar compras se cuentan boletas distintas.', tipo: Texto, sinonimos: [compra, transacción, ticket], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: cantidad, nombre_negocio: Unidades vendidas, descripcion: 'Unidades de la línea de boleta.', tipo: Entero, sinonimos: [cantidad, unidades], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: monto_bruto, nombre_negocio: Venta bruta, descripcion: 'Precio por cantidad antes de descuentos y devoluciones.', tipo: Moneda (CLP), sinonimos: [venta bruta], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: monto_descuento, nombre_negocio: Descuento, descripcion: 'Monto descontado en la línea.', tipo: Moneda (CLP), sinonimos: [rebaja, descuento], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: monto_devuelto, nombre_negocio: Monto devuelto, descripcion: 'Monto devuelto o anulado de la línea.', tipo: Moneda (CLP), sinonimos: [devolución, anulación], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: venta_neta, nombre_negocio: Venta neta, descripcion: 'Monto efectivamente vendido, ya descontados descuento y devoluciones. No volver a restar devoluciones.', tipo: Moneda (CLP), sinonimos: [ventas netas, ingresos, facturación neta], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: margen_bruto, nombre_negocio: Margen bruto, descripcion: 'Venta neta menos el costo de las unidades no devueltas.', tipo: Moneda (CLP), sinonimos: [utilidad bruta], tabla: gold_vw_ia_ventas}
+  - {campo_tecnico: dias_con_registro, nombre_negocio: Días con registro, descripcion: 'Días del mes con dato de stock para el producto y la sucursal.', tipo: Entero, sinonimos: [días medidos], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: stock_promedio, nombre_negocio: Stock promedio, descripcion: 'Stock promedio diario del mes (semiaditivo, se promedia entre meses).', tipo: Decimal, sinonimos: [inventario, existencias], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: dias_en_quiebre, nombre_negocio: Días en quiebre, descripcion: 'Días del mes en que el producto terminó con stock 0.', tipo: Entero, sinonimos: [quiebre, sin stock], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: unidades_recibidas, nombre_negocio: Unidades recibidas, descripcion: 'Unidades que llegaron a la sucursal en el mes.', tipo: Entero, sinonimos: [reposición, abastecimiento], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: unidades_vendidas, nombre_negocio: Unidades vendidas (inventario), descripcion: 'Unidades vendidas del mes según operaciones.', tipo: Entero, sinonimos: [salidas], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: rotacion, nombre_negocio: Rotación, descripcion: 'Unidades vendidas sobre el stock promedio del mes.', tipo: Decimal, sinonimos: [giro], tabla: gold_dm_operaciones_inventario}
+  - {campo_tecnico: cobertura_dias, nombre_negocio: Cobertura (días), descripcion: 'Días que alcanza el stock al ritmo de venta del mes.', tipo: Decimal, sinonimos: [días de stock], tabla: gold_dm_operaciones_inventario}
+
+# -------------------------------------------------------------------------------------
+# Catálogo de gráficos: qué dibuja cada tipo y qué palabras lo piden.
+# La IA elige el tipo con estos sinónimos y el código lo dibuja (la IA nunca escribe código).
+# -------------------------------------------------------------------------------------
+graficos:
+  campana:
+    nombre: Campana (barras + curva + puntos)
+    dibuja: >
+      Barras con cuántos casos caen en cada rango, la curva normal (campana ideal con el mismo promedio
+      y desviación), la forma real de los datos (línea punteada) y un punto por cada caso
+      (compra, sucursal o producto) para ver dónde cae cada uno.
+    cuando_usar: Ver cómo se reparten los valores, si hay casos atípicos y si se parecen a una campana.
+    sinonimos: [campana, campana de Gauss, gráfico de campana, curva normal, distribución normal, distribución,
+                cómo se distribuye, barras con curva, barras con curva y puntos, curva y puntos, forma de los datos,
+                dispersión de los valores, Gauss]
+  histograma:
+    nombre: Histograma (solo barras)
+    dibuja: Barras con cuántos casos caen en cada rango, sin curva ni puntos.
+    cuando_usar: Solo si el usuario pide expresamente "histograma" o "solo barras".
+    sinonimos: [histograma, solo barras de frecuencia]
+  caja:
+    nombre: Caja
+    dibuja: Mediana, cuartiles y valores extremos de cada grupo.
+    cuando_usar: Comparar la distribución entre varios grupos.
+    sinonimos: [caja, boxplot, bigotes, cuartiles]
+  violin:
+    nombre: Violín
+    dibuja: Forma de la distribución de cada grupo, espejada.
+    cuando_usar: Comparar formas de distribución entre grupos.
+    sinonimos: [violín]
+  barra_horizontal:
+    nombre: Barras horizontales
+    dibuja: Un ranking ordenado de mayor a menor.
+    cuando_usar: Comparar o rankear (qué X vende más).
+    sinonimos: [ranking, top, barras horizontales]
+  linea:
+    nombre: Línea
+    dibuja: La evolución en el tiempo.
+    cuando_usar: Tendencias por mes, semana o día.
+    sinonimos: [línea, tendencia, evolución]
+
+# -------------------------------------------------------------------------------------
+# Reglas de negocio que la IA y el código deben respetar
+# -------------------------------------------------------------------------------------
+reglas:
+  - id: web
+    regla: >
+      "Web", "online", "internet" o "página" = canal digital = E-commerce + App.
+      Se filtra canal en [E-commerce, App] y el resultado muestra E-commerce, App y una fila "Web" con la suma.
+  - id: margen
+    regla: '"Margen" sin más detalle = Margen %. Margen en pesos solo si dicen "en pesos" o "monto".'
+  - id: boletas
+    regla: Las compras se cuentan como boletas distintas; el ticket promedio usa boletas distintas.
+  - id: periodo
+    regla: >
+      Sin año indicado se usa 2025 completo. "Durante el año", "todo el año", "por semana" o "por mes"
+      cubren las 52 semanas o los 12 meses.
+  - id: calor_semana
+    regla: >
+      "Mapa de calor por semana" = calendario: semana del año x día de la semana (52 x 7 celdas), no mes x semana.
+  - id: stock_semiaditivo
+    regla: El stock promedio se promedia entre meses, nunca se suma.
+  - id: grafico_campana
+    regla: >
+      "Campana", "curva", "Gauss" o "distribución" sin otro tipo indicado = gráfico campana, que siempre dibuja
+      barras + curva + puntos aunque el usuario no lo detalle. Sin otro corte, cada punto es una compra (boleta);
+      si piden "por sucursal" o "por producto", cada punto es una sucursal o un producto.
+  - id: drill_down
+    regla: >
+      Al hacer clic en una barra se baja un nivel en la jerarquía (categoría > subcategoría > producto;
+      zona > región > comuna > sucursal) manteniendo los filtros activos.
+  - id: privacidad
+    regla: >
+      Nunca se entregan datos de un cliente individual (RUT, nombre, correo, teléfono, dirección).
+      Ley 19.628 y Ley 21.719. Solo se permiten agregados por segmento, región, canal, etc.
+
+# -------------------------------------------------------------------------------------
+# Registro de ajustes: cambios hechos a la capa a partir de errores o ambigüedades de la IA
+# -------------------------------------------------------------------------------------
+ajustes:
+  - version: "1.1"
+    problema: >
+      Ante "¿Qué categoría tiene menor margen?" la IA ordenó por margen en pesos y respondió
+      con la categoría que menos vende, no la de menor rentabilidad.
+    causa: '"Margen" era ambiguo: existían margen en pesos y margen %.'
+    ajuste: Se agregó la regla "margen" (margen = Margen %) y los sinónimos de cada métrica de margen.
+    resultado: La IA ahora responde Tecnología con 29,0% de margen (la más baja), validado con cálculo manual.
+  - version: "1.2"
+    problema: >
+      Ante "¿Cuánto se vendió en web?" la IA tomó solo E-commerce. En diciembre eso dejaba fuera la App
+      y subestimaba la venta digital en 29,5%.
+    causa: El negocio llama "web" a E-commerce y App, pero el dato tiene dos canales separados.
+    ajuste: Se agregó la regla "web" y "web" como sinónimo de canal; el resultado muestra E-commerce, App y la suma Web.
+    resultado: "Web 2025 = E-commerce $3.779 M + App $1.484 M = $5.263 M."
+  - version: "1.3"
+    problema: >
+      Ante "gráfico de calor por semana durante el año" la IA cruzó mes x semana (62 celdas con huecos)
+      y solo mostró enero a junio.
+    causa: No estaba definido qué significa "calor por semana" ni que "durante el año" es el año completo.
+    ajuste: Se agregaron la dimensión día de la semana, la regla "calor_semana" (semana x día) y la regla "periodo".
+    resultado: El calendario muestra las 52 semanas x 7 días de 2025.
+  - version: "1.4"
+    problema: >
+      Ante "gráfico de campana del ticket" la IA dibujó solo barras (un histograma), sin la curva ni los puntos
+      que esperaba el usuario. Además el dashboard no permitía abrir el detalle de una barra.
+    causa: >
+      "Campana" no estaba definido en la capa: la IA lo trató como histograma. No había un catálogo de
+      gráficos ni una regla de qué se ve al hacer clic.
+    ajuste: >
+      Se agregó el catálogo "graficos" (qué dibuja cada tipo y sus sinónimos), la regla "grafico_campana"
+      (campana = barras + curva + puntos) y la regla "drill_down" basada en las jerarquías.
+    resultado: >
+      "Campana", "curva" o "distribución" dibujan siempre barras + curva + puntos; un clic en una barra
+      abre el detalle del siguiente nivel.

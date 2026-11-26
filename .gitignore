@@ -1,0 +1,4 @@
+clave api dashboard.txt
+*.db
+registro_ia_privado.csv
+__pycache__/

@@ -1,0 +1,103 @@
+DataRetail360 v7 - Clic en TODOS los gráficos (drill-down con ruta) + campana
+==============================================================================
+Versión nueva. Las versiones anteriores (v6 y capa_semantica) NO se modificaron y siguen funcionando.
+La v7 es igual a la v6 (mismo diseño, KPI, chat, capa semántica y cifras); lo único nuevo es el clic.
+
+NOVEDAD v7: CLIC EN TODOS LOS GRÁFICOS
+  App, Ventas:      línea mensual (mes + canal), mix de canales (mes + canal), categorías, campañas,
+                    cajas del ticket (canal) y campana (las compras de ese rango de monto).
+  App, Operaciones: días en quiebre por sucursal, mapa de calor (sucursal + mes), abastecimiento (mes),
+                    rotación por categoría, devoluciones por sucursal y la tabla de productos (fila).
+  HTML/notebook:    los 18 gráficos (barras, líneas, torta, treemap, calor, cajas, campanas, burbujas, mapa,
+                    menú, animación y dashboard KPI). El detalle aparece debajo del gráfico.
+  En cada detalle se ve la RUTA, por ejemplo:
+      Ruta: Categoría: Tecnología > Subcategoría: Computación
+      Jerarquía de producto: Categoría > Subcategoría > [Producto]   (entre corchetes = nivel en que estás)
+  "Ver por" cambia el corte (subcategoría, producto, sucursal, canal, campaña, mes). Clic en una barra del
+  detalle para seguir bajando; "Volver" (HTML) sube un nivel y "Cerrar" cierra el detalle.
+
+Lo que ya traía la v6:
+
+Qué hay de nuevo
+----------------
+1. DRILL-DOWN (clic en una barra -> se abre su detalle)
+   App, vista Ventas:      clic en una categoría o en una campaña.
+   App, vista Operaciones: clic en una sucursal (días en quiebre o tasa de devolución).
+   Se abre un panel con sus cifras y un gráfico "Ver por": subcategoría, producto, sucursal, canal, campaña o mes.
+   Se puede seguir bajando: Tecnología > Computación > productos. El botón "Cerrar" cierra el detalle.
+   Los niveles salen de las jerarquías de la capa semántica (categoría > subcategoría > producto).
+   Notebook y HTML: gráfico nuevo "Venta neta por categoría" (pestaña Composición) que también se abre con un clic,
+   con botón "Volver".
+
+2. GRÁFICO DE CAMPANA = BARRAS + CURVA + PUNTOS
+   Barras:            cuántas compras hay en cada rango de monto.
+   Curva continua:    la campana ideal (curva normal) con el mismo promedio y la misma desviación.
+   Línea punteada:    la forma real de los datos. Si no calza con la campana, el promedio engaña.
+   Puntos (abajo):    cada compra (o sucursal, o producto). Pasa el mouse para ver cuál es y su valor.
+   Banda sombreada:   promedio ± 1 desviación.
+   Está en la vista Ventas de la app, en el notebook (sección 3.4b) y en el HTML (pestaña Distribución).
+
+3. LA IA YA NO SE "PONE CREATIVA" CON LA CAMPANA
+   Si en el chat escriben "campana", "curva", "Gauss" o "distribución", se dibuja SIEMPRE barras + curva + puntos,
+   aunque no digan qué quieren ver. Está definido en la capa semántica (v1.4): catálogo "graficos",
+   regla "grafico_campana" y el ajuste 1.4 documentado (aparece en la sección "Capa semántica" de la app).
+   "Campaña" (con ñ, o "por campana", "campana Navidad") sigue siendo campaña comercial, no la campana.
+
+Archivos de esta carpeta
+------------------------
+  app_dataretail360_v7.py             App Streamlit (vistas, drill-down, chat IA, capa semántica, accesibilidad).
+  Dashboard_DataRetail360_v7.ipynb    Notebook explicado; exporta dashboard_dataretail360.html.
+  graficos.py                         NUEVO: la campana (barras + curva + puntos) y el drill-down del HTML.
+  semantica.py                        Motor de la capa semántica (ahora también aplica la regla de la campana).
+  capa_semantica.yaml                 Capa semántica v1.4 (catálogo de gráficos + 2 reglas nuevas + ajuste 1.4).
+  modelo_estrella_dataretail360.png   Diagrama del modelo de datos.
+  logo_dataretail360.png              Logo.
+
+Agrega en esta misma carpeta
+----------------------------
+  dataretail360.db              La base (si tu copia se llama "dataretail360 3.db", renómbrala).
+  clave api dashboard.txt       Tu API key de Anthropic. No la compartas.
+
+
+EN WINDOWS (terminal de VS Code, dentro de esta carpeta)
+--------------------------------------------------------
+  1. Instalar (una vez):
+       pip install -U streamlit plotly pandas numpy anthropic nbformat pyyaml
+  2. Notebook: abre Dashboard_DataRetail360_v7.ipynb y "Run All".
+     (Si el kernel dice que falta algo: en una celda  %pip install plotly pandas numpy nbformat anthropic pyyaml
+      y luego reinicia el kernel.)
+  3. App:
+       streamlit run app_dataretail360_v7.py
+     Si "streamlit" no se reconoce:
+       python -m streamlit run app_dataretail360_v7.py
+
+
+EN GOOGLE COLAB
+---------------
+  Celda 1 (subir archivos: elige DataRetail360_v7.zip y dataretail360.db, y si quieres "clave api dashboard.txt"):
+       from google.colab import files
+       files.upload()
+       !unzip -o -j DataRetail360_v7.zip
+       %pip install -q plotly pandas numpy nbformat anthropic pyyaml streamlit
+
+  Notebook: sube también Dashboard_DataRetail360_v7.ipynb con Archivo > Subir notebook y ejecútalo
+  (Entorno de ejecución > Ejecutar todas). Si te faltan archivos, la primera celda te pide subirlos.
+  El drill-down del notebook necesita internet (carga Plotly desde la web); el HTML exportado funciona sin internet.
+
+  App en Colab (opcional, crea un enlace público temporal):
+       !wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O cloudflared
+       !chmod +x cloudflared
+       !nohup streamlit run app_dataretail360_v7.py --server.port 8501 --server.headless true > st.log 2>&1 &
+       !./cloudflared tunnel --url http://localhost:8501
+  Abre el enlace que termina en .trycloudflare.com. Para cerrarlo, detén la celda.
+
+
+Para probarlo frente al profesor
+--------------------------------
+  - Dashboard > Ventas: clic en "Tecnología" -> clic en "Computación" -> ves sus productos.
+  - Chat: "Gráfico de campana del ticket"  /  "Haz una campana con las ventas por sucursal"
+          "¿Cómo se distribuye el ticket por canal?"  (todas dibujan barras + curva + puntos)
+
+Archivos que se crean solos al usarlo
+-------------------------------------
+  dashboard_dataretail360.html, registro_chat_privado.csv, registro_ia_privado.csv, .streamlit/config.toml
